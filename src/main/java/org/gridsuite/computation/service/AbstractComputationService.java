@@ -21,6 +21,7 @@ import org.springframework.http.ResponseEntity;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -90,6 +91,13 @@ public abstract class AbstractComputationService<C extends AbstractComputationRu
 
     public S getStatus(UUID resultUuid) {
         return resultService.findStatus(resultUuid);
+    }
+
+    public Map<UUID, S> getStatuses(List<UUID> resultUuids) {
+        if (CollectionUtils.isEmpty(resultUuids)) {
+            return Map.of();
+        }
+        return resultService.findStatuses(resultUuids);
     }
 
     public ResponseEntity<Resource> downloadDebugFile(UUID resultUuid) {
