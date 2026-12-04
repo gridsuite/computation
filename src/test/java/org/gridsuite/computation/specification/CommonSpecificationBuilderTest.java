@@ -11,20 +11,31 @@ import org.gridsuite.computation.dto.ResourceFilterDTO;
 import org.gridsuite.computation.utils.SpecificationUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.springframework.data.jpa.domain.Specification;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
 import static org.gridsuite.computation.dto.ResourceFilterDTO.DataType.*;
 import static org.gridsuite.computation.dto.ResourceFilterDTO.Type.*;
+import static org.gridsuite.computation.utils.SpecificationUtils.ARRAY_VALUES_SEPARATOR;
+import static org.gridsuite.computation.utils.SpecificationUtils.MAX_BIND_PARAMETERS;
 import static org.gridsuite.computation.utils.SpecificationUtils.MAX_IN_CLAUSE_SIZE;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CommonSpecificationBuilderTest {
@@ -40,25 +51,37 @@ class CommonSpecificationBuilderTest {
     @BeforeEach
     void init() {
         builder = new CommonSpecificationBuilderTestImpl();
-        cb = Mockito.mock(CriteriaBuilder.class);
-        root = Mockito.mock(Root.class);
-        path = Mockito.mock(Path.class);
-        exprString = Mockito.mock(Expression.class);
+        cb = mock(CriteriaBuilder.class);
+        root = mock(Root.class);
+        path = mock(Path.class);
+        exprString = mock(Expression.class);
 
         // Configure mocks' behavior
         when(root.get(anyString())).thenReturn(path);
-        when(cb.equal(any(Path.class), any(UUID.class))).thenReturn(Mockito.mock(Predicate.class));
+        when(cb.equal(any(Path.class), any(UUID.class))).thenReturn(mock(Predicate.class));
         when(path.get(anyString())).thenReturn(path);
         when(path.as(String.class)).thenReturn(exprString);
         when(path.as(Double.class)).thenReturn(exprDouble);
         when(cb.upper(exprString)).thenReturn(exprString);
         when(exprString.as(String.class)).thenReturn(exprString);
+
+        // stubs needed by the IN strategies (chunked OR and single array parameter)
+        doReturn(mock(Predicate.class)).when(exprString).in(anyCollection());
+        doReturn(mock(Predicate.class)).when(cb).or(any(Predicate[].class));
+        doReturn(mock(Predicate.class)).when(cb).disjunction();
+        doReturn(mock(Predicate.class)).when(cb).isNotNull(any(Expression.class));
+        doReturn(mock(Predicate.class)).when(cb).not(any(Predicate.class));
+        doReturn(exprString).when(cb).literal(anyString());
+        doReturn(exprString).when(cb).function(anyString(), any(), any(Expression[].class));
+        Predicate mockedPredicate = mock(Predicate.class);
+        when(cb.and(ArgumentMatchers.any(), ArgumentMatchers.any())).thenReturn(mockedPredicate);
     }
 
     @Test
     void testResultUuidEquals() {
         when(root.get("resultId")).thenReturn(path);
-        when(cb.equal(path, resUuid)).thenReturn(Mockito.mock(Predicate.class));
+        Predicate mockedPredicate = mock(Predicate.class);
+        when(cb.equal(path, resUuid)).thenReturn(mockedPredicate);
 
         var specification = builder.resultUuidEquals(resUuid);
         assertNotNull(specification);
@@ -66,7 +89,7 @@ class CommonSpecificationBuilderTest {
 
     @Test
     void testBuildSpecification() {
-        CriteriaQuery<?> cq = Mockito.mock(CriteriaQuery.class);
+        CriteriaQuery<?> cq = mock(CriteriaQuery.class);
 
         List<String> tooManyInValues = new ArrayList<>(
                 List.of("dummyColumnValue", "otherDummyColumnValue", "willTriggerChunksSecurity")
@@ -111,6 +134,115 @@ class CommonSpecificationBuilderTest {
         assertNotNull(emptySpec);
         Predicate emptyPred = emptySpec.toPredicate(root, cq, cb);
         assertNotNull(emptyPred);
+    }
+
+    @Test
+    void testInFilterWithSmallListUsesOneSingleInClause() {
+        List<String> values = buildValues(MAX_IN_CLAUSE_SIZE);
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
+
+        // one single 'in (...)' holding all the values, no chunking and no array function
+        ArgumentCaptor<Collection<String>> inValuesCaptor = ArgumentCaptor.captor();
+        verify(exprString).in(inValuesCaptor.capture());
+        assertEquals(toUpperCase(values), List.copyOf(inValuesCaptor.getValue()));
+        verify(cb, never()).or(any(Predicate[].class));
+        verify(cb, never()).function(anyString(), any(), any(Expression[].class));
+    }
+
+    @Test
+    void testInFilterWithMediumListIsChunkedIntoAFlatOr() {
+        // 2 chunks : enough to trigger the chunking, not enough to switch to the array strategy
+        List<String> values = buildValues(MAX_IN_CLAUSE_SIZE + 1);
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
+
+        ArgumentCaptor<Collection<String>> inValuesCaptor = ArgumentCaptor.captor();
+        verify(exprString, times(2)).in(inValuesCaptor.capture());
+        List<Collection<String>> chunks = inValuesCaptor.getAllValues();
+        assertEquals(MAX_IN_CLAUSE_SIZE, chunks.get(0).size());
+        assertEquals(1, chunks.get(1).size());
+        assertEquals(values.size(), chunks.stream().mapToInt(Collection::size).sum());
+
+        // the disjunction is flat : one single 'or' call holding every chunk, never a nested one
+        ArgumentCaptor<Predicate[]> orCaptor = ArgumentCaptor.forClass(Predicate[].class);
+        verify(cb).or(orCaptor.capture());
+        assertEquals(2, orCaptor.getValue().length);
+        verify(cb, never()).function(anyString(), any(), any(Expression[].class));
+    }
+
+    @Test
+    void testInFilterWithHugeListUsesOneSingleBindParameter() {
+        List<String> values = buildValues(MAX_BIND_PARAMETERS + 1);
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
+
+        // no 'in (...)' at all : the 65535 bind parameters limit cannot be reached anymore
+        verify(exprString, never()).in(anyCollection());
+        verify(cb, never()).or(any(Predicate[].class));
+
+        ArgumentCaptor<String> functionNameCaptor = ArgumentCaptor.captor();
+        verify(cb, times(2)).function(functionNameCaptor.capture(), any(), any(Expression[].class));
+        assertEquals(List.of("pg_catalog.string_to_array", "pg_catalog.array_position"), functionNameCaptor.getAllValues());
+        verify(cb).isNotNull(any(Expression.class));
+
+        // all the values are concatenated into one single literal, the second one being the separator
+        ArgumentCaptor<String> literalCaptor = ArgumentCaptor.captor();
+        verify(cb, times(2)).literal(literalCaptor.capture());
+        assertEquals(String.join(ARRAY_VALUES_SEPARATOR, toUpperCase(values)), literalCaptor.getAllValues().get(0));
+        assertEquals(ARRAY_VALUES_SEPARATOR, literalCaptor.getAllValues().get(1));
+    }
+
+    @Test
+    void testNotEqualFilterWithHugeListNegatesTheArrayPredicate() {
+        List<String> values = buildValues(MAX_BIND_PARAMETERS + 1);
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, NOT_EQUAL, values, "dummyColumn")));
+
+        verify(cb).isNotNull(any(Expression.class));
+        verify(cb).not(any(Predicate.class));
+        verify(exprString, never()).in(anyCollection());
+    }
+
+    @Test
+    void testInFilterFallsBackToChunksWhenAValueContainsTheSeparator() {
+        List<String> values = new ArrayList<>(buildValues(MAX_BIND_PARAMETERS + 1));
+        // a value containing the separator would corrupt the array rebuilt by the database
+        values.set(0, "value" + ARRAY_VALUES_SEPARATOR + "withSeparator");
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
+
+        verify(cb, never()).function(anyString(), any(), any(Expression[].class));
+        int expectedChunks = (int) Math.ceil((double) values.size() / MAX_IN_CLAUSE_SIZE);
+        verify(exprString, times(expectedChunks)).in(anyCollection());
+        verify(cb).or(any(Predicate[].class));
+    }
+
+    @Test
+    void testInFilterWithEmptyList() {
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, List.of(), "dummyColumn")));
+
+        verify(exprString, never()).in(anyCollection());
+        verify(cb, never()).function(anyString(), any(), any(Expression[].class));
+    }
+
+    private Predicate toPredicate(ResourceFilterDTO filter) {
+        CriteriaQuery<?> cq = mock(CriteriaQuery.class);
+        Specification<Object> specification = builder.buildSpecification(resUuid, List.of(filter), false);
+        assertNotNull(specification);
+        return specification.toPredicate(root, cq, cb);
+    }
+
+    private static List<String> buildValues(int size) {
+        List<String> values = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            values.add("value" + i);
+        }
+        return values;
+    }
+
+    private static List<String> toUpperCase(List<String> values) {
+        return values.stream().map(String::toUpperCase).toList();
     }
 
     @Test
