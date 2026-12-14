@@ -83,6 +83,7 @@ class CommonSpecificationBuilderTest {
                 new ResourceFilterDTO(TEXT, STARTS_WITH, "dum", "dummyColumn"),
                 new ResourceFilterDTO(TEXT, IN, List.of("dummyColumnValue", "otherDummyColumnValue"), "dummyColumn"),
                 new ResourceFilterDTO(TEXT, IN, tooManyInValues, "dummyColumn"),
+                new ResourceFilterDTO(TEXT, IN, List.of(), "dummyColumn"),
                 new ResourceFilterDTO(TEXT, CONTAINS, "partialValue", "dummyColumn"),
                 new ResourceFilterDTO(TEXT, CONTAINS, List.of("partialValue1", "partialValue2"), "dummyColumn"),
                 new ResourceFilterDTO(NUMBER, LESS_THAN_OR_EQUAL, 100.0157, "dummyNumberColumn"),
