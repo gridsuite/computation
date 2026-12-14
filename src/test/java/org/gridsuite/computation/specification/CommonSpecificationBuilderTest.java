@@ -57,18 +57,19 @@ class CommonSpecificationBuilderTest {
 
         // Configure mocks' behavior
         when(root.get(anyString())).thenReturn(path);
-        when(cb.equal(any(Path.class), any(UUID.class))).thenReturn(mock(JpaPredicate.class));
+        JpaPredicate mockedPredicate1 = mock(JpaPredicate.class);
+        when(cb.equal(any(Path.class), any(UUID.class))).thenReturn(mockedPredicate1);
         when(path.get(anyString())).thenReturn(path);
         when(path.as(String.class)).thenReturn(exprString);
         when(path.as(Double.class)).thenReturn(exprDouble);
         doReturn(mock(JpaFunction.class)).when(cb).upper(exprString);
         when(exprString.as(String.class)).thenReturn(exprString);
 
-        JpaPredicate mockedPredicate = mock(JpaPredicate.class);
-        doReturn(mockedPredicate).when(cb).or(any(Predicate[].class));
-        doReturn(mockedPredicate).when(cb).isTrue(nullable(Expression.class));
-        doReturn(mockedPredicate).when(cb).not(any(Predicate.class));
-        when(cb.and(ArgumentMatchers.any(), ArgumentMatchers.any())).thenReturn(mockedPredicate);
+        JpaPredicate mockedPredicate2 = mock(JpaPredicate.class);
+        doReturn(mockedPredicate2).when(cb).or(any(Predicate[].class));
+        doReturn(mockedPredicate2).when(cb).isTrue(nullable(Expression.class));
+        doReturn(mockedPredicate2).when(cb).not(any(Predicate.class));
+        when(cb.and(ArgumentMatchers.any(), ArgumentMatchers.any())).thenReturn(mockedPredicate2);
     }
 
     @Test
