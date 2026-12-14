@@ -6,10 +6,10 @@
  */
 package org.gridsuite.computation.utils;
 
-import com.google.common.collect.Lists;
 import jakarta.persistence.criteria.*;
 import lombok.NonNull;
 import org.gridsuite.computation.dto.ResourceFilterDTO;
+import org.hibernate.query.criteria.HibernateCriteriaBuilder;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.query.EscapeCharacter;
 
@@ -28,24 +28,6 @@ import static org.springframework.data.jpa.domain.Specification.not;
 public final class SpecificationUtils {
 
     public static final String FIELD_SEPARATOR = ".";
-
-    /**
-    Prefer less than 1000 for Oracle DB / good compromise for Postgres
-     */
-    public static final int MAX_IN_CLAUSE_SIZE = 10000;
-
-    /**
-     * Max number of bind parameters we accept to emit for a single IN filter.
-     * A JDBC statement cannot hold more than 65535 parameters on PostgreSQL, and other
-     * filters of the same query also consume parameters, hence the margin.
-     * Above this threshold the values are bound as a single array parameter.
-     */
-    public static final int MAX_BIND_PARAMETERS = 40000;
-
-    // Separator used to concatenate the values into one single parameter (unlikely to appear in a value)
-    public static final String ARRAY_VALUES_SEPARATOR = "\u0001";
-    private static final String SQL_FUNCTION_STRING_TO_ARRAY = "pg_catalog.string_to_array";
-    private static final String SQL_FUNCTION_ARRAY_POSITION = "pg_catalog.array_position";
 
     // Utility class, so no constructor
     private SpecificationUtils() { }
@@ -206,13 +188,8 @@ public final class SpecificationUtils {
 
     /**
      * Generates a specification for an IN clause with the given column and values.
-     * Three strategies are used, depending on the number of values :
-     * - up to MAX_IN_CLAUSE_SIZE : a plain "in (...)"
-     * - up to MAX_BIND_PARAMETERS : a flat "or" of "in (...)" chunks. The disjunction is built directly with
-     *   the CriteriaBuilder instead of chaining Specification.or(...), which would create a deeply nested
-     *   specification tree and a StackOverflowError
-     * - beyond that : all the values are concatenated into a single bind parameter and the array is rebuilt
-     *   by the database, because a JDBC statement cannot hold more than 65535 bind parameters.
+     * all the values are concatenated into a single bind parameter and the array is rebuilt
+     * by the database, because a JDBC statement cannot hold more than 65535 bind parameters.
      *
      * @param column the column name to filter on
      * @param inPossibleValues the list of values for the IN clause
@@ -225,42 +202,16 @@ public final class SpecificationUtils {
             if (inPossibleValues.isEmpty()) {
                 return null;
             }
-            if (inPossibleValues.size() <= MAX_IN_CLAUSE_SIZE) {
-                return columnExpression.in(inPossibleValues);
-            }
-            if (inPossibleValues.size() > MAX_BIND_PARAMETERS && canUseArrayParameter(inPossibleValues)) {
-                return inArrayParameterPredicate(cb, columnExpression, inPossibleValues);
-            }
-            // flat OR of IN chunks : one single level of nesting whatever the number of chunks
-            Predicate[] predicates = Lists.partition(inPossibleValues, MAX_IN_CLAUSE_SIZE).stream()
-                    .map(columnExpression::in)
-                    .toArray(Predicate[]::new);
-            return cb.or(predicates);
+            return inArrayParameterPredicate(cb, columnExpression, inPossibleValues);
         };
     }
 
-    private static boolean canUseArrayParameter(List<String> values) {
-        // check that no value contains the separator
-        return values.stream().noneMatch(value -> value.contains(ARRAY_VALUES_SEPARATOR));
-    }
-
-    /**
-     * Builds "array_position(string_to_array(?, separator), upper(column)) is not null", the functional
-     * equivalent of "upper(column) = any (?)" expressible with the standard Criteria API.
-     * Whatever the number of values, the statement holds a single bind parameter.
-     */
     private static Predicate inArrayParameterPredicate(CriteriaBuilder cb, Expression<String> columnExpression, List<String> values) {
-        Expression<String> valuesArray = cb.function(
-                SQL_FUNCTION_STRING_TO_ARRAY,
-                String.class,
-                cb.literal(String.join(ARRAY_VALUES_SEPARATOR, values)),
-                cb.literal(ARRAY_VALUES_SEPARATOR));
-        Expression<Integer> position = cb.function(
-                SQL_FUNCTION_ARRAY_POSITION,
-                Integer.class,
-                valuesArray,
-                columnExpression);
-        return cb.isNotNull(position);
+        if (!(cb instanceof HibernateCriteriaBuilder hcb)) {
+            throw new IllegalStateException("Array parameter predicate requires Hibernate CriteriaBuilder");
+        }
+        String[] stringValues = values.toArray(String[]::new);
+        return cb.isTrue(hcb.sql("? = any(?)", Boolean.class, columnExpression, hcb.value(stringValues)));
     }
 
     @NonNull
