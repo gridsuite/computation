@@ -20,6 +20,7 @@ import org.springframework.data.jpa.domain.Specification;
 
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.gridsuite.computation.dto.ResourceFilterDTO.DataType.*;
 import static org.gridsuite.computation.dto.ResourceFilterDTO.Type.*;
@@ -127,12 +128,44 @@ class CommonSpecificationBuilderTest {
     void testInFilterUsesHibernateArrayParameter() {
         List<String> values = List.of("firstValue", "secondValue");
 
+        JpaFunction<String> columnExpression = mock(JpaFunction.class);
+        JpaFunction<String[]> arrayExpression = mock(JpaFunction.class);
+        JpaFunction<Boolean> sqlExpression = mock(JpaFunction.class);
+        doReturn(columnExpression).when(cb).upper(exprString);
+        doReturn(arrayExpression).when(hibernateCb).value(any(String[].class));
+        doReturn(sqlExpression).when(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+
         assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
 
         ArgumentCaptor<String[]> valuesCaptor = ArgumentCaptor.forClass(String[].class);
         verify(hibernateCb).value(valuesCaptor.capture());
         assertArrayEquals(new String[]{"FIRSTVALUE", "SECONDVALUE"}, valuesCaptor.getValue());
-        verify(cb).isTrue(nullable(Expression.class));
+        verify(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+        verify(cb).isTrue(sqlExpression);
+    }
+
+    @Test
+    void testInFilterWithMoreThan65535ValuesUsesSingleHibernateArrayParameter() {
+        List<String> values = IntStream.range(0, 70000)
+            .mapToObj(index -> "value-" + index)
+            .toList();
+
+        JpaFunction<String> columnExpression = mock(JpaFunction.class);
+        JpaFunction<String[]> arrayExpression = mock(JpaFunction.class);
+        JpaFunction<Boolean> sqlExpression = mock(JpaFunction.class);
+        doReturn(columnExpression).when(cb).upper(exprString);
+        doReturn(arrayExpression).when(hibernateCb).value(any(String[].class));
+        doReturn(sqlExpression).when(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
+
+        ArgumentCaptor<String[]> valuesCaptor = ArgumentCaptor.forClass(String[].class);
+        verify(hibernateCb).value(valuesCaptor.capture());
+        assertArrayEquals(
+            values.stream().map(String::toUpperCase).toArray(String[]::new),
+            valuesCaptor.getValue());
+        verify(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+        verify(cb).isTrue(sqlExpression);
     }
 
     @Test
