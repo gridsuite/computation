@@ -9,22 +9,31 @@ package org.gridsuite.computation.specification;
 import jakarta.persistence.criteria.*;
 import org.gridsuite.computation.dto.ResourceFilterDTO;
 import org.gridsuite.computation.utils.SpecificationUtils;
+import org.hibernate.query.criteria.HibernateCriteriaBuilder;
+import org.hibernate.query.criteria.JpaFunction;
+import org.hibernate.query.criteria.JpaPredicate;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.springframework.data.jpa.domain.Specification;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.IntStream;
 
 import static org.gridsuite.computation.dto.ResourceFilterDTO.DataType.*;
 import static org.gridsuite.computation.dto.ResourceFilterDTO.Type.*;
-import static org.gridsuite.computation.utils.SpecificationUtils.MAX_IN_CLAUSE_SIZE;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class CommonSpecificationBuilderTest {
@@ -32,6 +41,7 @@ class CommonSpecificationBuilderTest {
     UUID resUuid = UUID.randomUUID();
     CommonSpecificationBuilderTestImpl builder;
     CriteriaBuilder cb;
+    HibernateCriteriaBuilder hibernateCb;
     Root<Object> root;
     Path<Object> path;
     Expression<String> exprString;
@@ -40,25 +50,34 @@ class CommonSpecificationBuilderTest {
     @BeforeEach
     void init() {
         builder = new CommonSpecificationBuilderTestImpl();
-        cb = Mockito.mock(CriteriaBuilder.class);
-        root = Mockito.mock(Root.class);
-        path = Mockito.mock(Path.class);
-        exprString = Mockito.mock(Expression.class);
+        hibernateCb = mock(HibernateCriteriaBuilder.class);
+        cb = hibernateCb;
+        root = mock(Root.class);
+        path = mock(Path.class);
+        exprString = mock(Expression.class);
 
         // Configure mocks' behavior
         when(root.get(anyString())).thenReturn(path);
-        when(cb.equal(any(Path.class), any(UUID.class))).thenReturn(Mockito.mock(Predicate.class));
+        JpaPredicate mockedPredicate1 = mock(JpaPredicate.class);
+        when(cb.equal(any(Path.class), any(UUID.class))).thenReturn(mockedPredicate1);
         when(path.get(anyString())).thenReturn(path);
         when(path.as(String.class)).thenReturn(exprString);
         when(path.as(Double.class)).thenReturn(exprDouble);
-        when(cb.upper(exprString)).thenReturn(exprString);
+        doReturn(mock(JpaFunction.class)).when(cb).upper(exprString);
         when(exprString.as(String.class)).thenReturn(exprString);
+
+        JpaPredicate mockedPredicate2 = mock(JpaPredicate.class);
+        doReturn(mockedPredicate2).when(cb).or(any(Predicate[].class));
+        doReturn(mockedPredicate2).when(cb).isTrue(nullable(Expression.class));
+        doReturn(mockedPredicate2).when(cb).not(any(Predicate.class));
+        when(cb.and(ArgumentMatchers.any(), ArgumentMatchers.any())).thenReturn(mockedPredicate2);
     }
 
     @Test
     void testResultUuidEquals() {
         when(root.get("resultId")).thenReturn(path);
-        when(cb.equal(path, resUuid)).thenReturn(Mockito.mock(Predicate.class));
+        JpaPredicate mockedPredicate = mock(JpaPredicate.class);
+        when(cb.equal(path, resUuid)).thenReturn(mockedPredicate);
 
         var specification = builder.resultUuidEquals(resUuid);
         assertNotNull(specification);
@@ -66,14 +85,7 @@ class CommonSpecificationBuilderTest {
 
     @Test
     void testBuildSpecification() {
-        CriteriaQuery<?> cq = Mockito.mock(CriteriaQuery.class);
-
-        List<String> tooManyInValues = new ArrayList<>(
-                List.of("dummyColumnValue", "otherDummyColumnValue", "willTriggerChunksSecurity")
-        );
-        for (int i = 0; i < MAX_IN_CLAUSE_SIZE + 1; ++i) {
-            tooManyInValues.add("dummyValue" + i);
-        }
+        CriteriaQuery<?> cq = mock(CriteriaQuery.class);
 
         // test data
         List<ResourceFilterDTO> resourceFilters = List.of(
@@ -82,7 +94,6 @@ class CommonSpecificationBuilderTest {
                 new ResourceFilterDTO(TEXT, NOT_EQUAL, List.of("dummyColumnValue", "otherDummyColumnValue"), "dummyColumn"),
                 new ResourceFilterDTO(TEXT, STARTS_WITH, "dum", "dummyColumn"),
                 new ResourceFilterDTO(TEXT, IN, List.of("dummyColumnValue", "otherDummyColumnValue"), "dummyColumn"),
-                new ResourceFilterDTO(TEXT, IN, tooManyInValues, "dummyColumn"),
                 new ResourceFilterDTO(TEXT, IN, List.of(), "dummyColumn"),
                 new ResourceFilterDTO(TEXT, CONTAINS, "partialValue", "dummyColumn"),
                 new ResourceFilterDTO(TEXT, CONTAINS, List.of("partialValue1", "partialValue2"), "dummyColumn"),
@@ -112,6 +123,74 @@ class CommonSpecificationBuilderTest {
         assertNotNull(emptySpec);
         Predicate emptyPred = emptySpec.toPredicate(root, cq, cb);
         assertNotNull(emptyPred);
+    }
+
+    @Test
+    void testInFilterUsesHibernateArrayParameter() {
+        List<String> values = List.of("firstValue", "secondValue");
+
+        JpaFunction<String> columnExpression = mock(JpaFunction.class);
+        JpaFunction<String[]> arrayExpression = mock(JpaFunction.class);
+        JpaFunction<Boolean> sqlExpression = mock(JpaFunction.class);
+        doReturn(columnExpression).when(cb).upper(exprString);
+        doReturn(arrayExpression).when(hibernateCb).value(any(String[].class));
+        doReturn(sqlExpression).when(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
+
+        ArgumentCaptor<String[]> valuesCaptor = ArgumentCaptor.forClass(String[].class);
+        verify(hibernateCb).value(valuesCaptor.capture());
+        assertArrayEquals(new String[]{"FIRSTVALUE", "SECONDVALUE"}, valuesCaptor.getValue());
+        verify(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+        verify(cb).isTrue(sqlExpression);
+    }
+
+    @Test
+    void testInFilterWithMoreThan65535ValuesUsesSingleHibernateArrayParameter() {
+        List<String> values = IntStream.range(0, 70000)
+            .mapToObj(index -> "value-" + index)
+            .toList();
+
+        JpaFunction<String> columnExpression = mock(JpaFunction.class);
+        JpaFunction<String[]> arrayExpression = mock(JpaFunction.class);
+        JpaFunction<Boolean> sqlExpression = mock(JpaFunction.class);
+        doReturn(columnExpression).when(cb).upper(exprString);
+        doReturn(arrayExpression).when(hibernateCb).value(any(String[].class));
+        doReturn(sqlExpression).when(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, values, "dummyColumn")));
+
+        ArgumentCaptor<String[]> valuesCaptor = ArgumentCaptor.forClass(String[].class);
+        verify(hibernateCb).value(valuesCaptor.capture());
+        assertArrayEquals(
+            values.stream().map(String::toUpperCase).toArray(String[]::new),
+            valuesCaptor.getValue());
+        verify(hibernateCb).sql("? = any(?)", Boolean.class, columnExpression, arrayExpression);
+        verify(cb).isTrue(sqlExpression);
+    }
+
+    @Test
+    void testNotEqualFilterNegatesTheArrayPredicate() {
+        List<String> values = List.of("firstValue", "secondValue");
+
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, NOT_EQUAL, values, "dummyColumn")));
+
+        verify(hibernateCb).value(any(String[].class));
+        verify(hibernateCb).not(any(Predicate.class));
+    }
+
+    @Test
+    void testInFilterWithEmptyList() {
+        assertNotNull(toPredicate(new ResourceFilterDTO(TEXT, IN, List.of(), "dummyColumn")));
+
+        verify(hibernateCb, never()).value(any(String[].class));
+    }
+
+    private Predicate toPredicate(ResourceFilterDTO filter) {
+        CriteriaQuery<?> cq = mock(CriteriaQuery.class);
+        Specification<Object> specification = builder.buildSpecification(resUuid, List.of(filter), false);
+        assertNotNull(specification);
+        return specification.toPredicate(root, cq, cb);
     }
 
     @Test
