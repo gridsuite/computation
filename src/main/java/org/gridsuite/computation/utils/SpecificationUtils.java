@@ -143,7 +143,7 @@ public final class SpecificationUtils {
         switch (resourceFilter.type()) {
             case NOT_EQUAL, EQUALS, IN -> {
                 // this type can manage one value or a list of values (with OR)
-                if (resourceFilter.value() instanceof Collection<?> valueList) {
+                if (resourceFilter.value() instanceof Collection<?> valueList && !valueList.isEmpty()) {
                     // implicitly an IN resourceFilter type because only IN may have value lists as filter value
                     List<String> inValues = valueList.stream()
                             .map(Object::toString)
@@ -154,6 +154,13 @@ public final class SpecificationUtils {
                             not(generateInSpecification(resourceFilter.column(), inValues)) :
                             generateInSpecification(resourceFilter.column(), inValues)
                     );
+                } else if (resourceFilter.value() instanceof Collection<?>) {
+                    // Empty collection. We used to generate a null specification
+                    // (because of chunking) which in spring data jpa 3.5 is allowed
+                    // in and() and doesn't add a filter. For now keep this behavior,
+                    // so nothing to do here, but maybe it should become like the null
+                    // case below (impossible filter) (or both be rejected maybe)
+                    completedSpecification = completedSpecification;
                 } else if (resourceFilter.value() == null) {
                     // if the value is null, we build an impossible specification (trick to remove later on ?)
                     completedSpecification = completedSpecification.and(not(completedSpecification));
