@@ -6,10 +6,10 @@
  */
 package org.gridsuite.computation.utils;
 
-import com.google.common.collect.Lists;
 import jakarta.persistence.criteria.*;
 import lombok.NonNull;
 import org.gridsuite.computation.dto.ResourceFilterDTO;
+import org.hibernate.query.criteria.HibernateCriteriaBuilder;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.data.jpa.repository.query.EscapeCharacter;
 
@@ -28,11 +28,6 @@ import static org.springframework.data.jpa.domain.Specification.not;
 public final class SpecificationUtils {
 
     public static final String FIELD_SEPARATOR = ".";
-
-    /**
-    Prefer less than 1000 for Oracle DB / good compromise for Postgres
-     */
-    public static final int MAX_IN_CLAUSE_SIZE = 10000;
 
     // Utility class, so no constructor
     private SpecificationUtils() { }
@@ -148,7 +143,7 @@ public final class SpecificationUtils {
         switch (resourceFilter.type()) {
             case NOT_EQUAL, EQUALS, IN -> {
                 // this type can manage one value or a list of values (with OR)
-                if (resourceFilter.value() instanceof Collection<?> valueList) {
+                if (resourceFilter.value() instanceof Collection<?> valueList && !valueList.isEmpty()) {
                     // implicitly an IN resourceFilter type because only IN may have value lists as filter value
                     List<String> inValues = valueList.stream()
                             .map(Object::toString)
@@ -159,6 +154,13 @@ public final class SpecificationUtils {
                             not(generateInSpecification(resourceFilter.column(), inValues)) :
                             generateInSpecification(resourceFilter.column(), inValues)
                     );
+                } else if (resourceFilter.value() instanceof Collection<?>) {
+                    // Empty collection. We used to generate a null specification
+                    // (because of chunking) which in spring data jpa 3.5 is allowed
+                    // in and() and doesn't add a filter. For now keep this behavior,
+                    // so nothing to do here, but maybe it should become like the null
+                    // case below (impossible filter) (or both be rejected maybe)
+                    completedSpecification = completedSpecification;
                 } else if (resourceFilter.value() == null) {
                     // if the value is null, we build an impossible specification (trick to remove later on ?)
                     completedSpecification = completedSpecification.and(not(completedSpecification));
@@ -192,25 +194,31 @@ public final class SpecificationUtils {
     }
 
     /**
-    * Generates a specification for IN clause with the given column and values.
-    * Handles large value lists by chunking them to avoid StackOverflow.
-    *
-    * @param column the column name to filter on
-    * @param inPossibleValues the list of values for the IN clause
-    * @return a specification for the IN clause
-    */
+     * Generates a specification for an IN clause with the given column and values.
+     * all the values are concatenated into a single bind parameter and the array is rebuilt
+     * by the database, because a JDBC statement cannot hold more than 65535 bind parameters.
+     *
+     * @param column the column name to filter on
+     * @param inPossibleValues the list of values for the IN clause
+     * @return a specification for the IN clause
+     */
     private static <X> Specification<X> generateInSpecification(String column, List<String> inPossibleValues) {
-        List<List<String>> chunksOfInValues = Lists.partition(inPossibleValues, MAX_IN_CLAUSE_SIZE);
-        Specification<X> containerSpec = null;
-        for (List<String> chunk : chunksOfInValues) {
-            Specification<X> multiOrEqualSpec = Specification.anyOf(in(column, chunk));
-            if (containerSpec == null) {
-                containerSpec = multiOrEqualSpec;
-            } else {
-                containerSpec = containerSpec.or(multiOrEqualSpec);
+        return (root, cq, cb) -> {
+            Expression<String> columnExpression = cb.upper(getColumnPath(root, column).as(String.class));
+
+            if (inPossibleValues.isEmpty()) {
+                return null;
             }
+            return inArrayParameterPredicate(cb, columnExpression, inPossibleValues);
+        };
+    }
+
+    private static Predicate inArrayParameterPredicate(CriteriaBuilder cb, Expression<String> columnExpression, List<String> values) {
+        if (!(cb instanceof HibernateCriteriaBuilder hcb)) {
+            throw new IllegalStateException("Array parameter predicate requires Hibernate CriteriaBuilder");
         }
-        return containerSpec;
+        String[] stringValues = values.toArray(String[]::new);
+        return cb.isTrue(hcb.sql("? = any(?)", Boolean.class, columnExpression, hcb.value(stringValues)));
     }
 
     @NonNull
