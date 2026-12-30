@@ -10,8 +10,10 @@ import com.powsybl.contingency.violations.LimitViolation;
 import com.powsybl.contingency.violations.LimitViolationType;
 import com.powsybl.iidm.network.Branch;
 import com.powsybl.iidm.network.Network;
+import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.loadflow.LoadFlowResult;
 import com.powsybl.loadflow.LoadFlowResultImpl;
+import com.powsybl.security.Security;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -19,6 +21,7 @@ import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 /**
@@ -56,9 +59,33 @@ class LoadFlowPostprocessorTest {
 
         var infos = LoadFlowPostprocessor.toLimitViolationInfos(violation, network);
 
-        assertThat(infos.getSide()).isNull();
+        assertThat(infos.getSide()).isEmpty();
         assertThat(LoadFlowPostprocessor.getPatlLimit(infos, network)).isNull();
         assertThat(LoadFlowPostprocessor.calculateActualOverloadDuration(infos, network)).isNull();
         assertThat(LoadFlowPostprocessor.getNextLimitName(infos, network)).isNull();
+    }
+
+    @Test
+    void defaultsMissingAcLimitReduction() {
+        Network network = mock(Network.class);
+        try (var security = mockStatic(Security.class)) {
+            security.when(() -> Security.checkLimits(network, 0.8f)).thenReturn(List.of());
+
+            assertThat(LoadFlowPostprocessor.getLimitViolations(network, new LoadFlowParameters(), null, null)).isEmpty();
+
+            security.verify(() -> Security.checkLimits(network, 0.8f));
+        }
+    }
+
+    @Test
+    void defaultsMissingDcLimitReduction() {
+        Network network = mock(Network.class);
+        try (var security = mockStatic(Security.class)) {
+            security.when(() -> Security.checkLimitsDc(network, 0.8f, 1.0)).thenReturn(List.of());
+
+            assertThat(LoadFlowPostprocessor.getLimitViolations(network, new LoadFlowParameters().setDc(true), null, null)).isEmpty();
+
+            security.verify(() -> Security.checkLimitsDc(network, 0.8f, 1.0));
+        }
     }
 }

@@ -15,8 +15,9 @@ import com.powsybl.iidm.network.VoltageLevel;
 import com.powsybl.iidm.network.extensions.IdentifiableShortCircuit;
 import com.powsybl.shortcircuit.BusFault;
 import com.powsybl.shortcircuit.Fault;
-import com.powsybl.shortcircuit.ShortCircuitParameters;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.lang.reflect.Proxy;
 import java.util.HashMap;
@@ -66,22 +67,6 @@ class ShortCircuitPreprocessorTest {
     }
 
     @Test
-    void keepsCommonDefaultsWhenNoProviderParametersAreConfigured() {
-        ShortCircuitParameters expected = ShortCircuitParameters.load();
-
-        assertThat(ShortCircuitPreprocessor.prepareParameters(null, Map.of(), "provider"))
-                .usingRecursiveComparison().isEqualTo(expected);
-    }
-
-    @Test
-    void appliesSharedRunSettings() {
-        ShortCircuitParameters parameters = ShortCircuitPreprocessor.prepareRunParameters(new ShortCircuitParameters(), false);
-
-        assertThat(parameters.isWithFortescueResult()).isFalse();
-        assertThat(parameters.isDetailedReport()).isFalse();
-    }
-
-    @Test
     void normalizesFilterBackedSpecificParametersUsingTheProvidedResolver() throws Exception {
         UUID filterId = UUID.randomUUID();
         ObjectMapper objectMapper = new ObjectMapper();
@@ -102,18 +87,26 @@ class ShortCircuitPreprocessorTest {
     }
 
     @Test
-    void rejectsNodeClusterWhenFilterResolutionFails() {
+    void toleratesNodeClusterFilterThatResolvesToNoBuses() {
         UUID filterId = UUID.randomUUID();
         Map<String, String> parameters = Map.of(ShortCircuitPreprocessor.NODE_CLUSTER_FILTER_IDS,
                 "[{\"filterId\":\"" + filterId + "\"}]");
-        IllegalStateException failure = new IllegalStateException("filter service unavailable");
 
-        assertThatThrownBy(() -> ShortCircuitPreprocessor.normalizeSpecificParameters(parameters, new ObjectMapper(), ids -> Map.of(),
-                ids -> {
-                    throw failure;
-                })).isSameAs(failure);
-        assertThatThrownBy(() -> ShortCircuitPreprocessor.normalizeSpecificParameters(parameters, new ObjectMapper(), ids -> Map.of(),
-                ids -> Map.of())).isInstanceOf(PowsyblException.class).hasMessageContaining(filterId.toString());
+        Map<String, String> normalized = ShortCircuitPreprocessor.normalizeSpecificParametersInPlace(
+                new HashMap<>(parameters), new ObjectMapper(), ids -> Map.of(), ids -> Map.of());
+
+        assertThat(normalized).containsEntry(ShortCircuitPreprocessor.NODE_CLUSTER, "")
+                .doesNotContainKey(ShortCircuitPreprocessor.NODE_CLUSTER_FILTER_IDS);
+    }
+
+    @Test
+    void rejectsMissingNodeClusterFilterForMonitorCaller() {
+        UUID filterId = UUID.randomUUID();
+        Map<String, String> parameters = Map.of(ShortCircuitPreprocessor.NODE_CLUSTER_FILTER_IDS,
+                "[{\"filterId\":\"" + filterId + "\"}]");
+
+        assertThatThrownBy(() -> ShortCircuitPreprocessor.normalizeSpecificParameters(parameters, new ObjectMapper(), ids -> Map.of(), ids -> Map.of()))
+                .isInstanceOf(PowsyblException.class).hasMessageContaining(filterId.toString());
     }
 
     @Test
@@ -121,6 +114,20 @@ class ShortCircuitPreprocessorTest {
         assertThatThrownBy(() -> ShortCircuitPreprocessor.normalizeSpecificParameters(
                 Map.of(ShortCircuitPreprocessor.NODE_CLUSTER_FILTER_IDS, "["), new ObjectMapper(), ids -> Map.of(), ids -> Map.of()))
                 .isInstanceOf(PowsyblException.class).hasMessageContaining("Cannot normalize");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "[{\"type\":\"INVALID\",\"filters\":[]}]",
+        "[{\"type\":\"HVDC\",\"alpha\":\"invalid\",\"filters\":[]}]"
+    })
+    void rejectsMalformedPowerElectronicsClusters(String clusters) {
+        ObjectMapper mapper = new ObjectMapper();
+        Map<String, String> parameters = Map.of(ShortCircuitPreprocessor.POWER_ELECTRONICS_CLUSTERS, clusters);
+
+        assertThatThrownBy(() -> ShortCircuitPreprocessor.normalizeSpecificParameters(parameters, mapper, ids -> Map.of(), ids -> Map.of()))
+                .isInstanceOf(PowsyblException.class)
+                .hasMessageContaining("Cannot normalize");
     }
 
     @SuppressWarnings("unchecked")

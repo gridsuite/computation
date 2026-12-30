@@ -7,9 +7,8 @@
 package org.gridsuite.computation.securityanalysis;
 
 import com.powsybl.contingency.Contingency;
-import com.powsybl.loadflow.LoadFlowParameters;
-import com.powsybl.security.SecurityAnalysisParameters;
-import org.gridsuite.computation.dto.securityanalysis.LimitReductionsByVoltageLevel;
+import org.gridsuite.computation.dto.limitreduction.LimitReductionsByVoltageLevel;
+import org.gridsuite.computation.utils.LimitReductionUtils;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
@@ -21,15 +20,6 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author Radouane Khouadri <radouane.khouadri_externe at rte-france.com>
  */
 class SecurityAnalysisPreprocessorTest {
-    @Test
-    void installsPreparedLoadFlowParameters() {
-        SecurityAnalysisParameters parameters = new SecurityAnalysisParameters();
-        LoadFlowParameters loadFlowParameters = new LoadFlowParameters();
-
-        assertThat(SecurityAnalysisPreprocessor.prepareParameters(parameters, loadFlowParameters).getLoadFlowParameters())
-                .isSameAs(loadFlowParameters);
-    }
-
     @Test
     void filtersMissingContingencies() {
         Contingency contingency = new Contingency("valid");
@@ -44,6 +34,6 @@ class SecurityAnalysisPreprocessorTest {
                 List.of(new LimitReductionsByVoltageLevel.LimitReduction(0.7,
                         new LimitReductionsByVoltageLevel.LimitDuration(0, true, null, false))));
 
-        assertThat(SecurityAnalysisPreprocessor.createLimitReductions(List.of(reduction))).hasSize(2);
+        assertThat(LimitReductionUtils.toPowsyblLimitReductions(List.of(reduction))).hasSize(2);
     }
 }

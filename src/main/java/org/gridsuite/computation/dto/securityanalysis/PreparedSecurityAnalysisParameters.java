@@ -7,6 +7,7 @@
 package org.gridsuite.computation.dto.securityanalysis;
 
 import com.powsybl.security.SecurityAnalysisParameters;
+import org.gridsuite.computation.dto.limitreduction.LimitReductionsByVoltageLevel;
 
 import java.util.List;
 import java.util.UUID;

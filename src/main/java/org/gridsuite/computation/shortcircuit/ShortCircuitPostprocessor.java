@@ -31,12 +31,6 @@ public final class ShortCircuitPostprocessor {
                 && result.getFaultResults().stream().map(FaultResult::getStatus).allMatch(FaultResult.Status.NO_SHORT_CIRCUIT_DATA::equals);
     }
 
-    public static EnrichedShortCircuitResult process(ShortCircuitAnalysisResult result, Network network, String busId) {
-        Map<String, EnrichedShortCircuitResult.ShortCircuitLimit> limits = result == null ? Map.of()
-                : getShortCircuitLimits(network, result.getFaultResults().stream().map(FaultResult::getFault).toList());
-        return process(result, busId, limits);
-    }
-
     public static EnrichedShortCircuitResult process(ShortCircuitAnalysisResult result, String busId,
                                                       Map<String, EnrichedShortCircuitResult.ShortCircuitLimit> limits) {
         return new EnrichedShortCircuitResult(result, busId, limits);
@@ -45,7 +39,7 @@ public final class ShortCircuitPostprocessor {
     public static Map<String, EnrichedShortCircuitResult.ShortCircuitLimit> getShortCircuitLimits(Network network, List<Fault> faults) {
         Map<String, EnrichedShortCircuitResult.ShortCircuitLimit> limits = new HashMap<>();
         for (Fault fault : faults) {
-            Bus bus = network.getBusView().getBus(fault.getId());
+            Bus bus = network.getBusView().getBus(fault.getElementId());
             if (bus != null) {
                 IdentifiableShortCircuit<VoltageLevel> extension = bus.getVoltageLevel().getExtension(IdentifiableShortCircuit.class);
                 limits.put(fault.getId(), new EnrichedShortCircuitResult.ShortCircuitLimit(bus.getVoltageLevel().getId(),

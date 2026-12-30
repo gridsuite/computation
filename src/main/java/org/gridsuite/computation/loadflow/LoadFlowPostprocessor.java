@@ -8,12 +8,6 @@ package org.gridsuite.computation.loadflow;
 
 import com.powsybl.contingency.violations.LimitViolation;
 import com.powsybl.contingency.violations.LimitViolationType;
-import com.powsybl.iidm.criteria.AtLeastOneNominalVoltageCriterion;
-import com.powsybl.iidm.criteria.IdentifiableCriterion;
-import com.powsybl.iidm.criteria.VoltageInterval;
-import com.powsybl.iidm.criteria.duration.IntervalTemporaryDurationCriterion;
-import com.powsybl.iidm.criteria.duration.LimitDurationCriterion;
-import com.powsybl.iidm.criteria.duration.PermanentDurationCriterion;
 import com.powsybl.iidm.network.*;
 import com.powsybl.loadflow.LoadFlowParameters;
 import com.powsybl.loadflow.LoadFlowResult;
@@ -21,13 +15,14 @@ import com.powsybl.networkarea.BorderBasedCountryArea;
 import com.powsybl.networkarea.CountryAreaFactory;
 import com.powsybl.security.Security;
 import com.powsybl.security.limitreduction.DefaultLimitReductionsApplier;
-import com.powsybl.security.limitreduction.LimitReduction;
 import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.Setter;
 import org.apache.commons.lang3.tuple.Pair;
+import org.gridsuite.computation.dto.limitreduction.LimitReductionsByVoltageLevel;
 import org.gridsuite.computation.dto.loadflow.*;
-import org.gridsuite.computation.dto.securityanalysis.LimitReductionsByVoltageLevel;
+import org.gridsuite.computation.utils.ComputationResultUtils;
+import org.gridsuite.computation.utils.LimitReductionUtils;
 
 import java.util.*;
 import java.util.stream.Collectors;
@@ -66,7 +61,7 @@ public final class LoadFlowPostprocessor {
                                                 Float limitReduction, List<LimitReductionsByVoltageLevel> reductions) {
         LoadFlowPostprocessor processor = new LoadFlowPostprocessor();
         List<LimitViolationInfos> violations = processor.calculateOverloadLimitViolations(
-                processor.getLimitViolations(network, parameters, limitReduction, reductions), network);
+                getLimitViolations(network, parameters, limitReduction, reductions), network);
         var areas = processor.createBorderBasedCountryAreas(network);
         var components = processor.calculateComponentInfos(network).entrySet().stream()
                 .map(entry -> new EnrichedLoadFlowResult.ComponentCalculatedInfos(entry.getKey().getLeft(), entry.getKey().getRight(),
@@ -74,37 +69,6 @@ public final class LoadFlowPostprocessor {
                         entry.getValue().getExchanges(), entry.getValue().getLosses())).toList();
         return new EnrichedLoadFlowResult(result, components, violations, processor.calculateCountryAdequacies(network, areas),
                 processor.calculateExchanges(network, areas));
-    }
-
-    private LimitReduction createLimitReduction(IdentifiableCriterion voltageLevelCriterion, LimitDurationCriterion limitDurationCriterion, double value) {
-        return LimitReduction.builder(LimitType.CURRENT, value)
-                .withNetworkElementCriteria(voltageLevelCriterion)
-                .withLimitDurationCriteria(limitDurationCriterion)
-                .build();
-    }
-
-    private List<LimitReduction> createLimitReductions(List<LimitReductionsByVoltageLevel> reductions) {
-        List<LimitReduction> limitReductions = new ArrayList<>();
-
-        reductions.forEach(limitReduction -> {
-            LimitReductionsByVoltageLevel.VoltageLevel voltageLevel = limitReduction.getVoltageLevel();
-            IdentifiableCriterion voltageLevelCriterion = new IdentifiableCriterion(new AtLeastOneNominalVoltageCriterion(VoltageInterval.between(voltageLevel.getLowBound(),
-                    voltageLevel.getHighBound(), false, true)));
-            limitReductions.add(createLimitReduction(voltageLevelCriterion, new PermanentDurationCriterion(), limitReduction.getPermanentLimitReduction()));
-            limitReduction.getTemporaryLimitReductions().forEach(temporaryLimitReduction -> {
-                LimitDurationCriterion limitDurationCriterion;
-                LimitReductionsByVoltageLevel.LimitDuration limitDuration = temporaryLimitReduction.getLimitDuration();
-                if (temporaryLimitReduction.getLimitDuration().getHighBound() != null) {
-                    limitDurationCriterion = IntervalTemporaryDurationCriterion.between(limitDuration.getLowBound(), limitDuration.getHighBound(), limitDuration.isLowClosed(),
-                            limitDuration.isHighClosed());
-                } else {
-                    limitDurationCriterion = IntervalTemporaryDurationCriterion.greaterThan(limitDuration.getLowBound(), limitDuration.isLowClosed());
-                }
-                limitReductions.add(createLimitReduction(voltageLevelCriterion, limitDurationCriterion, temporaryLimitReduction.getReduction()));
-            });
-        });
-
-        return limitReductions;
     }
 
     private static LoadingLimits.TemporaryLimit getBranchLimitViolationAboveCurrentValue(Branch<?> branch, LimitViolationInfos violationInfo) {
@@ -124,32 +88,6 @@ public final class LoadFlowPostprocessor {
                 return nextTemporaryLimit.get();
             }
         }
-        return null;
-    }
-
-    private static LoadingLimits.TemporaryLimit getNextTemporaryLimit(Branch<?> branch, LimitViolationInfos violationInfo) {
-        // limits are returned from the store by DESC duration / ASC value
-        TwoSides side = getSide(violationInfo);
-        if (side == null) {
-            return null;
-        }
-        Optional<CurrentLimits> currentLimits = branch.getCurrentLimits(side);
-        if (currentLimits.isEmpty()) {
-            return null;
-        }
-
-        if (violationInfo.getLimitName().equals(LoadingLimits.DEFAULT_PERMANENT_LIMIT_NAME)) {
-            return currentLimits.get().getTemporaryLimits().stream().findFirst().orElse(null);
-        }
-
-        Iterator<LoadingLimits.TemporaryLimit> temporaryLimitIterator = currentLimits.get().getTemporaryLimits().iterator();
-        while (temporaryLimitIterator.hasNext()) {
-            LoadingLimits.TemporaryLimit currentTemporaryLimit = temporaryLimitIterator.next();
-            if (currentTemporaryLimit.getName().equals(violationInfo.getLimitName())) {
-                return temporaryLimitIterator.hasNext() ? temporaryLimitIterator.next() : null;
-            }
-        }
-
         return null;
     }
 
@@ -410,21 +348,22 @@ public final class LoadFlowPostprocessor {
                 .limit(violation.getLimit())
                 .limitName(violation.getLimitName())
                 .value(violation.getValue())
-                .side(violation.getSide() != null ? violation.getSide().name() : null)
+                .side(violation.getSide() != null ? violation.getSide().name() : "")
                 .limitType(violation.getLimitType()).build();
     }
 
-    private List<LimitViolationInfos> getLimitViolations(Network network, LoadFlowParameters parameters, Float reduction,
-                                                          List<LimitReductionsByVoltageLevel> reductions) {
+    static List<LimitViolationInfos> getLimitViolations(Network network, LoadFlowParameters parameters, Float reduction,
+                                                        List<LimitReductionsByVoltageLevel> reductions) {
+        float effectiveReduction = reduction != null ? reduction : 0.8f;
         List<LimitViolation> violations;
         if (parameters.isDc()) {
             violations = reductions != null
-                    ? Security.checkLimitsDc(network, new DefaultLimitReductionsApplier(createLimitReductions(reductions)), parameters.getDcPowerFactor())
-                    : Security.checkLimitsDc(network, reduction, parameters.getDcPowerFactor());
+                    ? Security.checkLimitsDc(network, new DefaultLimitReductionsApplier(LimitReductionUtils.toPowsyblLimitReductions(reductions)), parameters.getDcPowerFactor())
+                    : Security.checkLimitsDc(network, effectiveReduction, parameters.getDcPowerFactor());
         } else {
             violations = reductions != null
-                    ? Security.checkLimits(network, new DefaultLimitReductionsApplier(createLimitReductions(reductions)))
-                    : Security.checkLimits(network, reduction);
+                    ? Security.checkLimits(network, new DefaultLimitReductionsApplier(LimitReductionUtils.toPowsyblLimitReductions(reductions)))
+                    : Security.checkLimits(network, effectiveReduction);
         }
         return violations.stream().map(violation -> toLimitViolationInfos(violation, network)).toList();
     }
@@ -453,8 +392,7 @@ public final class LoadFlowPostprocessor {
         if (branch == null) {
             return null;
         }
-        LoadingLimits.TemporaryLimit temporaryLimit = getNextTemporaryLimit(branch, limitViolationInfos);
-        return temporaryLimit != null ? temporaryLimit.getName() : null;
+        return ComputationResultUtils.getNextLimitName(branch, getSide(limitViolationInfos), limitViolationInfos.getLimitName());
     }
 
     private static TwoSides getSide(LimitViolationInfos violationInfo) {

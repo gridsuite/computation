@@ -7,14 +7,13 @@
 package org.gridsuite.computation.shortcircuit;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.powsybl.commons.PowsyblException;
 import com.powsybl.commons.config.PlatformConfig;
 import com.powsybl.commons.extensions.Extension;
 import com.powsybl.iidm.network.Bus;
-import com.powsybl.iidm.network.BusbarSection;
-import com.powsybl.iidm.network.Identifiable;
 import com.powsybl.iidm.network.Network;
 import com.powsybl.iidm.network.VoltageLevel;
 import com.powsybl.iidm.network.extensions.IdentifiableShortCircuit;
@@ -22,6 +21,8 @@ import com.powsybl.shortcircuit.BusFault;
 import com.powsybl.shortcircuit.Fault;
 import com.powsybl.shortcircuit.ShortCircuitAnalysisProvider;
 import com.powsybl.shortcircuit.ShortCircuitParameters;
+import org.gridsuite.computation.dto.shortcircuit.FilterElements;
+import org.gridsuite.computation.dto.shortcircuit.PowerElectronicsCluster;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -43,11 +44,9 @@ public final class ShortCircuitPreprocessor {
     private ShortCircuitPreprocessor() {
     }
 
-    public static ShortCircuitParameters prepareParameters(ShortCircuitParameters commonParameters, Map<String, String> specificParameters,
-                                                           String provider) {
-        ShortCircuitParameters parameters = commonParameters != null ? commonParameters : ShortCircuitParameters.load();
+    public static void prepareSpecificParameters(ShortCircuitParameters parameters, Map<String, String> specificParameters, String provider) {
         if (specificParameters == null || specificParameters.isEmpty()) {
-            return parameters;
+            return;
         }
         ShortCircuitAnalysisProvider analysisProvider = ShortCircuitAnalysisProvider.findAll().stream()
                 .filter(candidate -> candidate.getName().equals(provider))
@@ -60,13 +59,6 @@ public final class ShortCircuitPreprocessor {
             parameters.addExtension((Class) extension.getClass(), extension);
         }
         analysisProvider.updateSpecificParameters(extension, specificParameters);
-        return parameters;
-    }
-
-    public static ShortCircuitParameters prepareRunParameters(ShortCircuitParameters parameters, boolean withFortescueResult) {
-        parameters.setWithFortescueResult(withFortescueResult);
-        parameters.setDetailedReport(false);
-        return parameters;
     }
 
     public static Map<String, String> normalizeSpecificParameters(Map<String, String> specificParameters, ObjectMapper objectMapper,
@@ -75,7 +67,22 @@ public final class ShortCircuitPreprocessor {
         if (specificParameters == null) {
             return null;
         }
-        Map<String, String> normalizedParameters = new HashMap<>(specificParameters);
+        return normalizeSpecificParameters(new HashMap<>(specificParameters), objectMapper, filterResolver, busFilterResolver, false);
+    }
+
+    public static Map<String, String> normalizeSpecificParametersInPlace(Map<String, String> normalizedParameters, ObjectMapper objectMapper,
+                                                                         Function<List<UUID>, Map<UUID, List<String>>> filterResolver,
+                                                                         Function<List<UUID>, Map<UUID, List<String>>> busFilterResolver) {
+        return normalizeSpecificParameters(normalizedParameters, objectMapper, filterResolver, busFilterResolver, true);
+    }
+
+    private static Map<String, String> normalizeSpecificParameters(Map<String, String> normalizedParameters, ObjectMapper objectMapper,
+                                                                  Function<List<UUID>, Map<UUID, List<String>>> filterResolver,
+                                                                  Function<List<UUID>, Map<UUID, List<String>>> busFilterResolver,
+                                                                  boolean tolerateMissingBusFilters) {
+        if (normalizedParameters == null) {
+            return null;
+        }
         try {
             if (normalizedParameters.containsKey(POWER_ELECTRONICS_CLUSTERS)) {
                 normalizedParameters.put(POWER_ELECTRONICS_CLUSTERS, objectMapper.writeValueAsString(
@@ -85,11 +92,11 @@ public final class ShortCircuitPreprocessor {
                 List<UUID> filterIds = parseFilterIds(normalizedParameters.get(NODE_CLUSTER_FILTER_IDS), objectMapper).stream().distinct().toList();
                 Map<UUID, List<String>> resolvedBuses = filterIds.isEmpty() ? Map.of() : busFilterResolver.apply(filterIds);
                 List<UUID> missingFilters = filterIds.stream().filter(id -> resolvedBuses.get(id) == null).toList();
-                if (!missingFilters.isEmpty()) {
+                if (!tolerateMissingBusFilters && !missingFilters.isEmpty()) {
                     throw new PowsyblException("Cannot resolve node cluster filters: " + missingFilters);
                 }
                 normalizedParameters.put(NODE_CLUSTER, filterIds.stream()
-                        .map(resolvedBuses::get)
+                        .map(id -> resolvedBuses.getOrDefault(id, List.of()))
                         .flatMap(List::stream)
                         .distinct()
                         .collect(java.util.stream.Collectors.joining(", ")));
@@ -106,33 +113,27 @@ public final class ShortCircuitPreprocessor {
         if (rawClusters == null) {
             return List.of();
         }
-        JsonNode clusters = objectMapper.readTree(rawClusters);
-        if (!clusters.isArray()) {
-            throw new IllegalArgumentException("Power electronics clusters must be an array");
-        }
-        List<JsonNode> activeClusters = new ArrayList<>();
-        List<UUID> filterIds = new ArrayList<>();
-        for (JsonNode cluster : clusters) {
-            if (cluster.path("active").asBoolean(true)) {
-                activeClusters.add(cluster);
-                filterIds.addAll(parseFilterIds(objectMapper.writeValueAsString(cluster.path("filters")), objectMapper));
-            }
-        }
-        List<UUID> distinctFilterIds = filterIds.stream().distinct().toList();
+        List<PowerElectronicsCluster> clusters = objectMapper.readValue(rawClusters, new TypeReference<>() { });
+        List<PowerElectronicsCluster> activeClusters = clusters.stream().filter(PowerElectronicsCluster::isActive).toList();
+        List<UUID> distinctFilterIds = activeClusters.stream()
+                .flatMap(cluster -> cluster.getFilters().stream())
+                .map(FilterElements::getFilterId)
+                .distinct()
+                .toList();
         Map<UUID, List<String>> resolvedEquipments = distinctFilterIds.isEmpty() ? Map.of() : filterResolver.apply(distinctFilterIds);
         List<Object> normalizedClusters = new ArrayList<>(activeClusters.size());
         int index = 0;
-        for (JsonNode cluster : activeClusters) {
+        for (PowerElectronicsCluster cluster : activeClusters) {
             Map<String, Object> normalizedCluster = new HashMap<>();
             normalizedCluster.put("id", Integer.toString(index++));
-            normalizedCluster.put("alpha", cluster.path("alpha").asDouble());
-            normalizedCluster.put("u0", cluster.path("u0").asDouble());
-            normalizedCluster.put("usMin", cluster.path("usMin").asDouble());
-            normalizedCluster.put("usMax", cluster.path("usMax").asDouble());
-            normalizedCluster.put("type", cluster.path("type").asText(null));
+            normalizedCluster.put("alpha", cluster.getAlpha());
+            normalizedCluster.put("u0", cluster.getU0());
+            normalizedCluster.put("usMin", cluster.getUsMin());
+            normalizedCluster.put("usMax", cluster.getUsMax());
+            normalizedCluster.put("type", cluster.getType());
             Set<String> equipmentIds = new LinkedHashSet<>();
-            for (UUID filterId : parseFilterIds(objectMapper.writeValueAsString(cluster.path("filters")), objectMapper)) {
-                equipmentIds.addAll(resolvedEquipments.getOrDefault(filterId, List.of()));
+            for (FilterElements filter : cluster.getFilters()) {
+                equipmentIds.addAll(resolvedEquipments.getOrDefault(filter.getFilterId(), List.of()));
             }
             normalizedCluster.put("equipmentIds", equipmentIds);
             normalizedClusters.add(normalizedCluster);
@@ -150,22 +151,6 @@ public final class ShortCircuitPreprocessor {
             filterIds.add(UUID.fromString(filter.path("filterId").asText()));
         }
         return filterIds;
-    }
-
-    public static List<String> toBusViewIds(List<Identifiable<?>> identifiables) {
-        return identifiables.stream().flatMap(identifiable -> {
-            if (identifiable instanceof VoltageLevel voltageLevel) {
-                return voltageLevel.getBusView().getBusStream();
-            }
-            if (identifiable instanceof BusbarSection busbarSection) {
-                return java.util.stream.Stream.ofNullable(busbarSection.getTerminal().getBusView().getBus());
-            }
-            if (identifiable instanceof Bus bus) {
-                Bus busView = bus.getVoltageLevel().getBusView().getBus(bus.getId());
-                return java.util.stream.Stream.ofNullable(busView != null ? busView : bus.getVoltageLevel().getBusView().getMergedBus(bus.getId()));
-            }
-            throw new PowsyblException("Node cluster filter must select voltage levels, buses or busbar sections: " + identifiable.getId());
-        }).map(Bus::getId).distinct().toList();
     }
 
     public static List<Fault> createAllBusFaults(Network network, Map<String, String> specificParameters) {

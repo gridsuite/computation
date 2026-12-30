@@ -13,6 +13,6 @@ import java.util.Map;
 /**
  * @author Radouane Khouadri <radouane.khouadri_externe at rte-france.com>
  */
-public record PreparedShortCircuitParameters(String provider, ShortCircuitParameters parameters,
+public record PreparedShortCircuitParameters(String provider, String solver, ShortCircuitParameters parameters,
                                              Map<String, String> specificParameters) {
 }

@@ -12,12 +12,14 @@ import com.powsybl.iidm.network.VoltageLevel;
 import com.powsybl.iidm.network.extensions.IdentifiableShortCircuit;
 import com.powsybl.shortcircuit.BusFault;
 import com.powsybl.shortcircuit.FailedFaultResult;
+import com.powsybl.shortcircuit.Fault;
 import com.powsybl.shortcircuit.FaultResult;
 import com.powsybl.shortcircuit.ShortCircuitAnalysisResult;
 import org.gridsuite.computation.dto.shortcircuit.EnrichedShortCircuitResult;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
@@ -57,14 +59,16 @@ class ShortCircuitPostprocessorTest {
         when(voltageLevel.getExtension(IdentifiableShortCircuit.class)).thenReturn(extension);
         when(extension.getIpMin()).thenReturn(10.5);
         when(extension.getIpMax()).thenReturn(200.0);
-        ShortCircuitAnalysisResult result = new ShortCircuitAnalysisResult(List.of(
-                new FailedFaultResult(new BusFault("bus1", "bus1"), FaultResult.Status.NO_SHORT_CIRCUIT_DATA),
-                new FailedFaultResult(new BusFault("missing", "missing"), FaultResult.Status.NO_SHORT_CIRCUIT_DATA)));
+        List<Fault> faults = List.of(new BusFault("fault1", "bus1"), new BusFault("missing", "missing"));
+        List<FaultResult> faultResults = faults.stream()
+                .map(fault -> (FaultResult) new FailedFaultResult(fault, FaultResult.Status.NO_SHORT_CIRCUIT_DATA)).toList();
+        ShortCircuitAnalysisResult result = new ShortCircuitAnalysisResult(faultResults);
+        Map<String, EnrichedShortCircuitResult.ShortCircuitLimit> limits = ShortCircuitPostprocessor.getShortCircuitLimits(network, faults);
 
-        EnrichedShortCircuitResult enriched = ShortCircuitPostprocessor.process(result, network, null);
+        EnrichedShortCircuitResult enriched = ShortCircuitPostprocessor.process(result, null, limits);
 
         assertThat(enriched.result()).isSameAs(result);
-        assertThat(enriched.shortCircuitLimits()).containsEntry("bus1",
+        assertThat(enriched.shortCircuitLimits()).containsEntry("fault1",
                 new EnrichedShortCircuitResult.ShortCircuitLimit("VL1", 10.5, 200.0))
                 .doesNotContainKey("missing");
     }

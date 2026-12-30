@@ -4,7 +4,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
-package org.gridsuite.computation.dto.securityanalysis;
+package org.gridsuite.computation.dto.limitreduction;
 
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -17,7 +17,7 @@ import lombok.Setter;
 import java.util.List;
 
 /**
- * @author Radouane Khouadri <radouane.khouadri_externe at rte-france.com>
+ * @author Maissa SOUISSI <maissa.souissi at rte-france.com>
  */
 @Data
 @Builder

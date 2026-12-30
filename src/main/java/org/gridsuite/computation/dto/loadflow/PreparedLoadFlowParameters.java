@@ -7,7 +7,7 @@
 package org.gridsuite.computation.dto.loadflow;
 
 import com.powsybl.loadflow.LoadFlowParameters;
-import org.gridsuite.computation.dto.securityanalysis.LimitReductionsByVoltageLevel;
+import org.gridsuite.computation.dto.limitreduction.LimitReductionsByVoltageLevel;
 
 import java.util.List;
 
