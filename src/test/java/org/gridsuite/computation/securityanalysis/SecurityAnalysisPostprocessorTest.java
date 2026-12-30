@@ -4,7 +4,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
-package org.gridsuite.computation.utils;
+package org.gridsuite.computation.securityanalysis;
 
 import com.powsybl.contingency.BranchContingency;
 import com.powsybl.contingency.Contingency;
@@ -27,6 +27,7 @@ import com.powsybl.security.results.NetworkResult;
 import com.powsybl.security.results.PostContingencyResult;
 import org.gridsuite.computation.dto.securityanalysis.EnrichedSecurityAnalysisResultDTO;
 import org.gridsuite.computation.dto.securityanalysis.LimitViolationEnrichmentDTO;
+import org.gridsuite.computation.utils.ComputationResultUtils;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -36,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * @author Radouane Khouadri <redouane.khouadri_externe at rte-france.com>
  */
-class SecurityAnalysisEnricherTest {
+class SecurityAnalysisPostprocessorTest {
     @Test
     void enrichesPreContingencyPostContingencyAndEmptyResults() {
         LimitViolation violation = new LimitViolation("line", null, null, LimitViolationType.CURRENT, "TATL", 600, 200, 1, 150, ThreeSides.ONE, null);
@@ -53,7 +54,7 @@ class SecurityAnalysisEnricherTest {
             )
         );
 
-        EnrichedSecurityAnalysisResultDTO enrichedResult = SecurityAnalysisEnricher.enrich(result, createBusBreakerNetwork());
+        EnrichedSecurityAnalysisResultDTO enrichedResult = SecurityAnalysisPostprocessor.process(result, createBusBreakerNetwork());
         assertSame(result, enrichedResult.getResult());
         assertEquals(3, enrichedResult.getPreContingencyEnrichment().size());
         assertEnrichment(enrichedResult.getPreContingencyEnrichment().getFirst());

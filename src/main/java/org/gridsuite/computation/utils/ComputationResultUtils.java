@@ -56,33 +56,31 @@ public final class ComputationResultUtils {
         if (branch == null) {
             return null;
         }
-        LoadingLimits.TemporaryLimit temporaryLimit = getNextTemporaryLimit(branch, limitViolation);
-        return temporaryLimit != null ? temporaryLimit.getName() : null;
+        ThreeSides side = limitViolation.getSide();
+        return getNextLimitName(branch, side == null ? null : side.toTwoSides(), limitViolation.getLimitName());
     }
 
-    private static LoadingLimits.TemporaryLimit getNextTemporaryLimit(Branch<?> branch, LimitViolation limitViolation) {
+    public static String getNextLimitName(Branch<?> branch, TwoSides side, String limitName) {
         // limits are returned from the store by DESC duration / ASC value
-        ThreeSides limitViolationSide = limitViolation.getSide();
-        String limitName = limitViolation.getLimitName();
-        if (limitViolationSide == null || limitName == null) {
+        if (branch == null || side == null || limitName == null) {
             return null;
         }
 
-        Optional<CurrentLimits> currentLimits = branch.getCurrentLimits(limitViolationSide.toTwoSides());
+        Optional<CurrentLimits> currentLimits = branch.getCurrentLimits(side);
         if (currentLimits.isEmpty()) {
             return null;
         }
 
         Collection<LoadingLimits.TemporaryLimit> temporaryLimits = currentLimits.get().getTemporaryLimits();
         if (limitName.equals(LoadingLimits.DEFAULT_PERMANENT_LIMIT_NAME)) {
-            return temporaryLimits.stream().findFirst().orElse(null);
+            return temporaryLimits.stream().findFirst().map(LoadingLimits.TemporaryLimit::getName).orElse(null);
         }
 
         Iterator<LoadingLimits.TemporaryLimit> temporaryLimitIterator = temporaryLimits.iterator();
         while (temporaryLimitIterator.hasNext()) {
             LoadingLimits.TemporaryLimit currentTemporaryLimit = temporaryLimitIterator.next();
-            if (currentTemporaryLimit.getName().equals(limitViolation.getLimitName())) {
-                return temporaryLimitIterator.hasNext() ? temporaryLimitIterator.next() : null;
+            if (currentTemporaryLimit.getName().equals(limitName)) {
+                return temporaryLimitIterator.hasNext() ? temporaryLimitIterator.next().getName() : null;
             }
         }
 
